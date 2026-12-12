@@ -1650,19 +1650,22 @@
 
   /* ========== Tag selector ========== */
   .tag-selector__grid {
-    @apply grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-1.5;
+    @apply grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2;
   }
   .tag-selector__category-panel {
     @apply panel rounded border-l-2 border-l-border transition-colors overflow-hidden;
   }
   .tag-selector__category-header {
-    @apply flex justify-between items-center px-2 py-1.5 cursor-pointer select-none;
+    @apply flex justify-between items-center  gap-1.5 px-2 py-1.5 cursor-pointer select-none;
   }
   .tag-selector__content {
-    @apply space-y-1 px-2 pb-2;
+    @apply space-y-1 px-2.5 pb-2.5;
   }
   .tag-selector__header-left {
-    @apply flex items-center gap-1;
+    @apply flex items-center gap-1.5 min-w-0 flex-1;
+  }
+   .tag-selector__category-name {
+    @apply truncate;
   }
   .tag-selector__row {
     @apply flex gap-1 items-center;

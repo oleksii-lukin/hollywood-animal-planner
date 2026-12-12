@@ -129,8 +129,11 @@ function populateExcludedFromSave() {
   if (!calculator.hasSaveLoaded) return
   calculator.clearTags('excluded')
   const availableSet = new Set(calculator.availableTagsFromSave)
+  const codexSet = new Set(calculator.codexTagsFromSave)
   for (const tag of Object.values(gameData.tags)) {
-    if (!availableSet.has(tag.id)) calculator.addTag('excluded', { id: tag.id, percent: 1.0, category: tag.category })
+    if (!availableSet.has(tag.id) || codexSet.has(tag.id)) {
+      calculator.addTag('excluded', { id: tag.id, percent: 1.0, category: tag.category })
+    }
   }
 }
 
@@ -206,6 +209,15 @@ function onStopGenerationClick() {
 
 function resetLocks() { calculator.clearTags('generator') }
 function resetExcluded() { calculator.clearTags('excluded') }
+function excludeCodexTags() {
+  if (!calculator.hasSaveLoaded) return
+  for (const tagId of calculator.codexTagsFromSave) {
+    const tag = gameData.tags[tagId]
+    if (tag) {
+      calculator.addTag('excluded', { id: tag.id, percent: 1.0, category: tag.category })
+    }
+  }
+}
 function formatHistoryDate(dateStr: string): string {
   const date = new Date(dateStr)
   const diffMs = Date.now() - date.getTime()
@@ -424,6 +436,13 @@ function loadHistoryEntry(historyId: string) {
       <CardHeader :title="t('generator.excluded')" color="danger" collapsible v-model:collapsed="excludedCollapsed">
         <template #actions>
           <span v-if="excludedCollapsed && calculator.generatorExcludedTags.length > 0" class="generator__badge-danger">{{ calculator.generatorExcludedTags.length }}</span>
+          <button
+            v-if="calculator.hasSaveLoaded && calculator.codexTagsFromSave.length > 0"
+            @click.stop="excludeCodexTags"
+            class="btn-reset border-danger text-danger hover:bg-danger/15"
+          >
+            Exclude Code ({{ calculator.codexTagsFromSave.length }})
+          </button>
           <button @click="resetExcluded" class="btn-reset">{{ t('generator.reset') }}</button>
         </template>
       </CardHeader>

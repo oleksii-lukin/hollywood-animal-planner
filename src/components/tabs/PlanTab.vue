@@ -4,11 +4,12 @@ import { useI18n } from 'vue-i18n'
 import { useCalculatorStore } from '@/stores/calculator'
 import { useGameDataStore } from '@/stores/gameData'
 import { runGenerationAttempts } from '@/utils/scriptGenerator'
-import { calculateAudienceAffinity } from '@/utils/calculator'
+import { calculateAudienceAffinity, calculateTotalBonuses } from '@/utils/calculator'
 import type { SavedScript, PlanSlotEntry, DemographicId, ReleasePlanHistoryEntry } from '@/types/game'
 import { getTagCategoryClasses } from '@/utils/tagCategoryColors'
 import { PencilIcon } from '@heroicons/vue/24/outline'
 import Modal from '@/components/ui/Modal.vue'
+import { generateMovieTitle } from '@/utils/titleGenerator'
 
 const { t } = useI18n()
 const calculator = useCalculatorStore()
@@ -37,6 +38,29 @@ function stopEditSlotName(slotIndex: number, save: boolean) {
   if (editingNameSlotIndex.value !== slotIndex) return
   if (save) calculator.updatePlanSlotName(slotIndex, editingNameValue.value.trim() || t('plan.untitled'))
   editingNameSlotIndex.value = null
+}
+
+function getUsedMovieTitles(): Set<string> {
+  const used = new Set<string>()
+
+  // 1. Current Release Plan slots
+  for (const slot of calculator.releasePlanSlots) {
+    if (slot?.name) used.add(slot.name.trim().toLowerCase())
+  }
+
+  // 2. All scripts on the Board (including imported save films)
+  for (const script of calculator.pinnedScripts) {
+    if (script?.name) used.add(script.name.trim().toLowerCase())
+  }
+
+  return used
+}
+
+async function randomizeSlotTitle(slotIndex: number, slot: SavedScript) {
+  const title = await generateMovieTitle(slot.tags, gameData.tags, getUsedMovieTitles())
+  if (title) {
+    calculator.updatePlanSlotName(slotIndex, title)
+  }
 }
 
 function isSlotAlreadyOnBoard(slot: SavedScript): boolean {
@@ -78,22 +102,63 @@ function getAdvertiserSummary(tags: SavedScript['tags']) {
     const normalized = totalSum === 0 ? 0 : Math.min(1, Math.max(0, (affinity[id] / totalSum) * RELEASE_MAGIC))
     baseline[id] = normalized
   }
-  const THRESHOLD = 0.33
+
+  const THRESHOLD_GOOD = 0.67
+  const THRESHOLD_BAD = 0.33
   const targetAudiences = Object.entries(gameData.demographics)
     .map(([id, d]) => ({ id: id as DemographicId, name: d.name, score: baseline[id as DemographicId] }))
-    .filter((d) => d.score > THRESHOLD)
+    .filter((d) => d.score > THRESHOLD_BAD)
     .sort((a, b) => b.score - a.score)
-    .slice(0, 3)
-  const primaryIds = targetAudiences.map((t) => t.id)
-  const bestHoliday = gameData.holidays
+
+  // Determine movie's Artistic vs Commercial lean from its tags
+  const bonuses = calculateTotalBonuses(tags)
+  let movieLeanType = 0
+  if (bonuses.art > bonuses.com + 0.1) movieLeanType = 1
+  else if (bonuses.com > bonuses.art + 0.1) movieLeanType = 2
+
+  // Rank ad agencies using the exact Best Advertisers formula
+  const validTargetIds = targetAudiences.map((t) => t.id)
+  const recommendedAgents =
+    validTargetIds.length > 0
+      ? gameData.adAgents
+          .filter((agent) => agent.targets.some((t) => validTargetIds.includes(t)))
+          .map((agent) => {
+            let score = 0
+            for (const targetId of validTargetIds) {
+              if (agent.targets.includes(targetId)) score += 5
+            }
+            if (agent.type !== 0 && agent.type !== movieLeanType) {
+              score -= 10
+            }
+            score += agent.level
+            return { name: agent.name, level: agent.level, score }
+          })
+          .filter((a) => a.score > 0)
+          .sort((a, b) => {
+            if (b.score !== a.score) return b.score - a.score
+            if (b.level !== a.level) return b.level - a.level
+            return a.name.localeCompare(b.name)
+          })
+          .slice(0, 3)
+      : []
+
+  const highInterest = targetAudiences.filter((d) => d.score >= THRESHOLD_GOOD).map((d) => d.id)
+  const moderateInterest = targetAudiences.filter((d) => d.score < THRESHOLD_GOOD).map((d) => d.id)
+  const primaryIds = highInterest.length > 0 ? highInterest : moderateInterest
+
+  const topHolidays = gameData.holidays
     .map((h) => ({
       name: h.name,
       total: primaryIds.reduce((sum, id) => sum + (h.bonuses[id] || 0), 0)
     }))
     .filter((h) => h.total > 0)
-    .sort((a, b) => b.total - a.total)[0]
-  return { targetAudiences, bestHoliday }
+    .sort((a, b) => b.total - a.total)
+    .slice(0, 3)
+
+  return { targetAudiences, recommendedAgents, topHolidays }
+
 }
+
 
 function openInSynergy(script: SavedScript) {
   calculator.clearTags('synergy')
@@ -145,7 +210,9 @@ let skippedAnimationTimeout: ReturnType<typeof setTimeout> | null = null
 async function generateForSlot(slotIndex: number) {
   generatingSlotIndex.value = slotIndex
   const fixedTags = calculator.generatorLockedTags
-  const excludedTags = calculator.generatorExcludedTags
+  const excludedTags = calculator.staleTagsEnabled
+    ? [...calculator.generatorExcludedTags, ...calculator.generatorStaleTags]
+    : calculator.generatorExcludedTags
   const baseAvoid = getAvoidTagIdsForSlot(slotIndex)
   const skipLow = calculator.generatorSkipLowQuality ?? true
   const fullyDiverse = calculator.generatorFullyDiverseTags ?? false
@@ -179,9 +246,10 @@ async function generateForSlot(slotIndex: number) {
 
   const { best, metTarget } = result
   if (best && metTarget) {
+    const aiTitle = best.name ? null : await generateMovieTitle(best.tags, gameData.tags, getUsedMovieTitles())
     const saved: SavedScript = {
       ...best,
-      name: best.name || t('plan.filmLabel', { n: slotIndex + 1 }),
+      name: best.name || aiTitle || t('plan.filmLabel', { n: slotIndex + 1 }),
       pinnedAt: new Date().toISOString(),
       source: 'import'
     }
@@ -476,6 +544,14 @@ const slotLabels = computed(() =>
                 >
                   <PencilIcon class="icon-size-sm" />
                 </button>
+                <button
+                  type="button"
+                  class="icon-btn-ghost-sm"
+                  title="Generate title from tags"
+                  @click.stop="randomizeSlotTitle(index, slot)"
+                >
+                  🎲
+                </button>
               </template>
               <span v-if="(slot as PlanSlotEntry).releasedAt" class="chip-released">{{ $t('plan.released') }}</span>
               <span class="plan__slot-score">{{ slot.stats.movieScore }}</span>
@@ -494,19 +570,20 @@ const slotLabels = computed(() =>
             </div>
 <div class="plan__chips-row">
             <span
-              v-for="tag in splitTagsByStartAndPlot(slot.tags).plot.slice(0, 5)"
+              v-for="tag in splitTagsByStartAndPlot(slot.tags).plot"
                 :key="'p-' + tag.id"
                 class="chip-sm"
                 :class="getTagCategoryClasses(tag.category, tag.id)"
               >
                 {{ gameData.tags[tag.id]?.name ?? tag.id }}
               </span>
-              <span v-if="splitTagsByStartAndPlot(slot.tags).plot.length > 5" class="label-tiny">+{{ splitTagsByStartAndPlot(slot.tags).plot.length - 5 }}</span>
             </div>
-            <div v-if="getAdvertiserSummary(slot.tags)" class="plan__advertiser-hint">
-              {{ getAdvertiserSummary(slot.tags)!.targetAudiences.map((a) => a.name).join(', ') }}
-              <span v-if="getAdvertiserSummary(slot.tags)!.bestHoliday"> · {{ getAdvertiserSummary(slot.tags)!.bestHoliday!.name }}</span>
-            </div>
+              <div v-if="getAdvertiserSummary(slot.tags)!.recommendedAgents.length" class="plan__advertiser-hint">
+                {{ getAdvertiserSummary(slot.tags)!.recommendedAgents.map((a) => a.name).join(', ') }}
+              </div>
+              <div v-if="getAdvertiserSummary(slot.tags)!.topHolidays.length" class="plan__advertiser-hint">
+                {{ getAdvertiserSummary(slot.tags)!.topHolidays.map((h) => h.name).join(', ') }}
+              </div>
             <div class="plan__slot-actions">
               <button
                 type="button"
@@ -586,6 +663,7 @@ const slotLabels = computed(() =>
         </div>
       </div>
     </div>
+
 
     <!-- Complete plan + History -->
     <div class="plan__actions-row">
